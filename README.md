@@ -359,7 +359,7 @@ Content-Type: application/json
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/RishiParmani/StockSense.git
+git clone https://github.com/parinmody30/StockSense.git
 cd StockSense
 ```
 
@@ -462,7 +462,13 @@ Potential areas for further development include:
 
 ---
 
-## 👨‍💻 Author
+## 👨‍💻 Authors
+
+**Parin Mody**
+
+B.Tech — Computer Science and Engineering (Data Science)
+
+- GitHub: [@parinmody30](https://github.com/parinmody30)
 
 **Rishi Parmani**
 
