@@ -462,19 +462,13 @@ Potential areas for further development include:
 
 ---
 
-## 👨‍💻 Authors
+## 👨‍💻 Author
 
 **Parin Mody**
 
 B.Tech — Computer Science and Engineering (Data Science)
 
 - GitHub: [@parinmody30](https://github.com/parinmody30)
-
-**Rishi Parmani**
-
-B.Tech — Computer Science and Engineering (Data Science)
-
-- GitHub: [@RishiParmani](https://github.com/RishiParmani)
 
 ---
 
