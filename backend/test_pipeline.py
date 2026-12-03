@@ -1,8 +1,8 @@
 import numpy as np
-from ml.data_pipeline import build_datasets
+from ml.data_pipeline import build_datasets, SEQ, FEATURES
 
 print("=" * 60)
-print("NIFTYORACLE DATA PIPELINE TEST")
+print("STOCKSENSE DATA PIPELINE TEST")
 print("=" * 60)
 
 result = build_datasets(
@@ -38,10 +38,10 @@ assert len(ds_train) > 0
 assert len(ds_val) > 0
 assert len(ds_test) > 0
 
-assert latest_X.shape == (1, 90, 10)
+assert latest_X.shape == (1, SEQ, len(FEATURES))
 assert latest_sentiment.shape == (1, 6)
 
-assert x.shape == (90, 10)
+assert x.shape == (SEQ, len(FEATURES))
 assert s.shape == (6,)
 assert y_price.shape == (4,)
 assert y_trend.shape == (4,)

@@ -145,6 +145,7 @@ select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(94,196,176,0.1
 
 
 /* MODEL DISAGREEMENT NOTICE */
+.pred-range{margin-top:6px;font-size:11px;color:var(--muted)}
 .model-disagreement{margin-top:12px;padding:10px 12px;border-radius:10px;border:1px solid rgba(245,200,66,.22);background:rgba(245,200,66,.06);color:rgba(245,200,66,.85);font-size:11px;line-height:1.5}
 .model-disagreement strong{display:block;margin-bottom:3px;color:var(--accent2)}
 
@@ -251,9 +252,9 @@ footer span{color:var(--accent)}
     <p>Multi-horizon stock forecasts using historical market data and a hybrid neural-network architecture. Live market data availability depends on the backend.</p>
     <div class="model-chips">
       <div class="chip">Technical Features</div>
-      <div class="chip hi">4-Layer BiLSTM</div>
-      <div class="chip hi">8-Head Attention</div>
-      <div class="chip">FinBERT Sentiment</div>
+      <div class="chip hi">BiLSTM + Attention</div>
+      <div class="chip hi">Calibrated Forecasts</div>
+      <div class="chip">Volatility-Based Ranges</div>
       <div class="chip">5-Fold Ensemble</div>
       <div class="chip">Multi-Horizon Forecasts</div>
       <div class="chip">Technical Indicators</div>
@@ -291,11 +292,11 @@ footer span{color:var(--accent)}
     <div class="load-steps" id="loadSteps">
       <div class="lstep" id="s1">📡 Requesting stock data</div>
       <div class="lstep" id="s2">⚙️ Preparing features</div>
-      <div class="lstep" id="s3">📰 Preparing sentiment inputs</div>
-      <div class="lstep" id="s4">🤖 Processing sentiment features</div>
+      <div class="lstep" id="s3">📐 Measuring recent volatility</div>
+      <div class="lstep" id="s4">🤖 Running ensemble</div>
       <div class="lstep" id="s5">🧠 Loading / running prediction model</div>
       <div class="lstep" id="s6">📊 Loading model evaluation metrics</div>
-      <div class="lstep" id="s7">🎯 Generating forecast outputs</div>
+      <div class="lstep" id="s7">🎯 Calibrating forecasts</div>
     </div>
   </div>
 
@@ -335,19 +336,9 @@ footer span{color:var(--accent)}
     <!-- Sentiment + Meta -->
     <div class="bot-row">
       <div class="bot-card">
-        <div class="bc-title">FinBERT Market Sentiment</div>
-        <div class="gauge-wrap">
-          <svg width="140" height="70" viewBox="0 0 140 70">
-            <path d="M10,70 A60,60 0 0,1 130,70" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="10" stroke-linecap="round"/>
-            <path d="M10,70 A60,60 0 0,1 70,10" fill="none" stroke="#f87171" stroke-width="10" stroke-linecap="round" opacity=".55"/>
-            <path d="M70,10 A60,60 0 0,1 130,70" fill="none" stroke="#4ade80" stroke-width="10" stroke-linecap="round" opacity=".55"/>
-          </svg>
-          <div class="needle" id="needle"></div>
-        </div>
-        <div class="sent-labels"><span>Bearish</span><span>Bullish</span></div>
-        <div class="sent-val" id="sentVal">—</div>
-        <div class="sent-desc" id="sentDesc">—</div>
-        <div class="sent-details" id="sentDetails"></div>
+        <div class="bc-title">Forecast Reliability</div>
+        <div class="sent-desc" id="relSummary" style="text-align:left;margin-bottom:12px">—</div>
+        <div class="info-grid" id="relGrid"></div>
       </div>
       <div class="bot-card">
         <div class="bc-title">Model Information</div>
@@ -381,26 +372,26 @@ footer span{color:var(--accent)}
       <div class="step">
         <div class="step-n">01 — DATA</div>
         <div class="step-ico">📡</div>
-        <div class="step-t">Real-Time + 5yr History</div>
-        <div class="step-d">Live NSE prices via Yahoo Finance API. 5 years OHLCV for training. RobustScaler handles fat-tailed financial distributions.</div>
+        <div class="step-t">Real-Time + 10yr History</div>
+        <div class="step-d">Live NSE prices via Yahoo Finance. Ten years of daily OHLCV, split chronologically: 70% training, 15% calibration, 15% untouched test period.</div>
       </div>
       <div class="step">
         <div class="step-n">02 — FEATURES</div>
         <div class="step-ico">⚙️</div>
-        <div class="step-t">45+ Technical Indicators</div>
-        <div class="step-d">RSI(7+14), MACD, Bollinger Bands, Keltner, ADX, CCI, Aroon, Stochastic, Williams %R, OBV, VWAP, MFI, CMF, ATR + derived ratios.</div>
+        <div class="step-t">10 Scale-Free Features</div>
+        <div class="step-d">1/5/20-day returns, price vs 10 and 50-day averages, volatility, RSI(14), relative volume and intraday range. Ratios rather than raw prices, so today's prices never look out of range to the model.</div>
       </div>
       <div class="step">
         <div class="step-n">03 — SENTIMENT</div>
-        <div class="step-ico">🤖</div>
-        <div class="step-t">FinBERT 6-Dim Vector</div>
-        <div class="step-d">ProsusAI/FinBERT scores 50+ headlines from Yahoo Finance + Google News RSS. Recency decay applied. Returns 6-dim vector: score, pos, neg, uncertainty, volume, momentum.</div>
+        <div class="step-ico">🎯</div>
+        <div class="step-t">Calibration</div>
+        <div class="step-d">Each horizon's forecast is weighted by how well the model actually did on held-out data, falls back to long-run drift where it showed no skill, and is capped at 2× the stock's volatility.</div>
       </div>
       <div class="step">
         <div class="step-n">04 — MODEL</div>
         <div class="step-ico">🧠</div>
         <div class="step-t">BiLSTM → Attention → Fusion</div>
-        <div class="step-d">The current model combines recurrent sequence learning, attention, and feature branches to produce multi-horizon outputs. Architecture details should match the implemented model.</div>
+        <div class="step-d">A 2-layer bidirectional LSTM with attention, trained as a 5-member ensemble on expanding chronological folds, predicts 1, 5, 10 and 30-day returns.</div>
       </div>
     </div>
   </div>
@@ -515,26 +506,10 @@ async function runPrediction() {
 
     const current = data.realtime?.price || 0;
 
-    // 🔥 CRITICAL FIX (THIS WAS MISSING)
     Object.values(data.predictions || {}).forEach(p => {
-
-      // fix zero / bad values
-      if (!p.predicted_price || p.predicted_price === 0) {
-        p.predicted_price = current;
-      }
-
-      // calculate % change
-      p.change_pct = ((p.predicted_price - current) / current) * 100;
-      if (current > 0) {
-
-        p.change_pct = ((p.predicted_price - current) / current) * 100;
-    } else {
-        p.change_pct = 0;
-    }
-
-      // Keep the model's trend classification and confidence intact.
-      // Price change is displayed separately from the trend classifier.
-
+      p.change_pct = Number.isFinite(Number(p.predicted_return_pct))
+        ? Number(p.predicted_return_pct)
+        : (current > 0 ? ((p.predicted_price - current) / current) * 100 : 0);
     });
 
     hideLoading();
@@ -590,11 +565,13 @@ function renderResults(data) {
   document.getElementById('accRow').innerHTML = horizonKeys.map(k => {
     const h = em[k] || {};
     const acc = h.classification?.accuracy;
+    const base = h.classification?.baseline_accuracy;
     const mape = h.regression?.mape_pct;
+    const naive = h.regression?.naive_mape_pct;
     return `<div class="acc-card">
-      <div class="acc-label">${hrMap[k]} Accuracy</div>
+      <div class="acc-label">${hrMap[k]} Trend Accuracy</div>
       <div class="acc-val">${formatAccuracy(acc)}</div>
-      <div class="acc-sub">MAPE ${formatMape(mape)}</div>
+      <div class="acc-sub">Baseline ${formatAccuracy(base)} · MAPE ${formatMape(mape)} (no-change ${formatMape(naive)})</div>
     </div>`;
   }).join('');
   
@@ -602,7 +579,7 @@ function renderResults(data) {
   // Pred cards
   const pc = document.getElementById('predCards');
   pc.innerHTML = '';
-  Object.values(data.predictions||{}).forEach((p,i) => {
+  sortedPredictions(data).forEach((p,i) => {
     const rawConfidence = p.confidence || {};
       const c = { up: Number(rawConfidence.up ?? rawConfidence.Up ?? 33), down: Number(rawConfidence.down ?? rawConfidence.Down ?? 33), neutral: Number(rawConfidence.neutral ?? rawConfidence.Neutral ?? 34) };
 
@@ -619,51 +596,52 @@ function renderResults(data) {
     d.innerHTML = `
       <div class="pred-horizon">📅 ${p.horizon_days}-Day Forecast</div>
       <div class="pred-price">₹${price.toLocaleString('en-IN')}</div>
-      <div class="pred-change ${cls}">${ico} ${p.change_pct>=0?'+':''}${p.change_pct}% from today</div>
+      <div class="pred-change ${cls}">${ico} ${p.change_pct>=0?'+':''}${Number(p.change_pct).toFixed(2)}% from today</div>
+      ${p.range_low ? `<div class="pred-range">Likely range ₹${Number(p.range_low).toLocaleString('en-IN')} – ₹${Number(p.range_high).toLocaleString('en-IN')}</div>` : ''}
       <div class="trend-pill ${cls}">${ico} ${p.trend}</div>
       <div class="conf-bars">
         ${cbar('UP',c.up,'up-c')}
         ${cbar('DOWN',c.down,'dn-c')}
         ${cbar('NEUTRAL',c.neutral,'nt-c')}
-      </div>
-      ${((p.change_pct > 0 && cls === 'down') || (p.change_pct < 0 && cls === 'up')) ? `<div class="model-disagreement"><strong>⚠ Price forecast and trend signal disagree</strong>The predicted price change and trend classifier are separate model outputs. Review both signals rather than treating either as a certainty.</div>` : ''}`;
+      </div>`;
     pc.appendChild(d);
   });
   // Animate bars
   setTimeout(() => { pc.querySelectorAll('.cbar').forEach(b => { b.style.width = b.dataset.w+'%'; }); }, 100);
 
-  // Sentiment
-  const s = data.sentiment||{};
-  const score = s.score||0;
-  const angle = Math.min(85, Math.max(-85, score*85));
-  document.getElementById('needle').style.transform = `rotate(${angle}deg)`;
-  document.getElementById('sentVal').textContent = (score>=0?'+':'')+score.toFixed(3);
-  document.getElementById('sentVal').style.color = score>0.15?'var(--up)':score<-0.15?'var(--down)':'var(--neutral)';
-  document.getElementById('sentDesc').textContent = score>0.2?'Bullish Sentiment':score<-0.2?'Bearish Sentiment':'Neutral Sentiment';
-  document.getElementById('sentDetails').innerHTML = [
-    {k:'Positive',v:(((s.positive||0)*100).toFixed(1)+'%')},
-    {k:'Negative',v:(((s.negative||0)*100).toFixed(1)+'%')},
-    {k:'Uncertainty',v:(((s.uncertainty||0)*100).toFixed(1)+'%')},
-    {k:'Sent. Momentum',v:(s.momentum>=0?'+':'')+((s.momentum||0).toFixed(3))},
-  ].map(x=>`<div class="sd-item"><div class="sd-k">${x.k}</div><div class="sd-v">${x.v}</div></div>`).join('');
+  // Forecast reliability
+  const preds = sortedPredictions(data);
+  const vol = preds[0]?.daily_volatility_pct;
+  const usesModel = preds.some(p => (p.model_weight||0) > 0);
+  document.getElementById('relSummary').textContent = usesModel
+    ? 'Where the model beat chance on held-out data it gets partial weight; elsewhere forecasts fall back to the long-run trend. Ranges cover about 2 in 3 outcomes.'
+    : 'The model showed no reliable edge on held-out data for this stock, so forecasts follow the long-run trend. Ranges cover about 2 in 3 outcomes.';
+  document.getElementById('relGrid').innerHTML = [
+    {k:'Daily Volatility', v: vol!=null ? vol.toFixed(2)+'%' : '—'},
+    ...preds.map(p => ({k:`${p.horizon_days}-Day Model Weight`, v: Math.round((p.model_weight||0)*100)+'%'})),
+  ].map(x=>`<div class="ig-item"><div class="ig-k">${x.k}</div><div class="ig-v">${x.v}</div></div>`).join('');
 
   // Meta
   const mm = data.model_meta||{};
   document.getElementById('metaGrid').innerHTML = [
-    {k:'Architecture',v:'TCN + BiLSTM + Attn'},
-    {k:'Folds',v:(mm.n_folds||5)+'-fold Ensemble'},
-    {k:'Training Data',v:mm.data_period||'5y'},
-    {k:'Features',v:'45+ Technical Indicators'},
-    {k:'Sentiment',v:'ProsusAI/FinBERT'},
-    {k:'Trained At',v:mm.trained_at?new Date(mm.trained_at).toLocaleDateString('en-IN'):'—'},
-    {k:'Loss',v:'Huber + Focal Loss'},
-    {k:'Scheduler',v:'OneCycleLR'},
+    {k:'Architecture',v:'BiLSTM + Attention'},
+    {k:'Ensemble',v:'5 chronological folds'},
+    {k:'Training Data',v:'10y daily, NSE'},
+    {k:'Features',v:'10 scale-free indicators'},
+    {k:'Calibration',v:'Held-out validation'},
+    {k:'Loss',v:'Huber + Cross-Entropy'},
+    {k:'Optimizer',v:'AdamW, ReduceLROnPlateau'},
+    {k:'Range',v:'±1σ volatility band'},
   ].map(x=>`<div class="ig-item"><div class="ig-k">${x.k}</div><div class="ig-v">${x.v}</div></div>`).join('');
 
   document.getElementById('results').classList.add('visible');
   loadChart(data.company, currentPeriod, data);
   fetchRealtimeOnly(data.company);
   document.getElementById('results').scrollIntoView({behavior:'smooth',block:'start'});
+}
+
+function sortedPredictions(data) {
+  return Object.values(data?.predictions||{}).sort((a,b) => a.horizon_days - b.horizon_days);
 }
 
 function cbar(label, val, cls) {
@@ -698,7 +676,7 @@ async function loadChart(company, period, data) {
     return;
   }
 
-  const preds = Object.values(data?.predictions||{});
+  const preds = sortedPredictions(data);
   const futL = preds.map(p => { const d=new Date(); d.setDate(d.getDate()+p.horizon_days); return d.toISOString().slice(0,10); });
   const futP = preds.map(p => p.predicted_price);
 

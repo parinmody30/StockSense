@@ -9,23 +9,27 @@ from sklearn.preprocessing import StandardScaler
 from torch.utils.data import Dataset
 
 
+from config import MODEL_DIR, SEQ_LEN, TREND_BAND_K
+
+# Every feature is scale-free (returns, ratios, oscillators), so the model
+# sees the same kind of numbers whether a stock trades at ₹100 or ₹10,000,
+# and inputs at today's prices stay inside the range seen during training.
 FEATURES = [
-    "Close",
-    "ma5",
-    "ma10",
+    "log_ret_1",
+    "log_ret_5",
+    "log_ret_20",
+    "close_vs_ma10",
+    "close_vs_ma50",
+    "ma10_vs_ma50",
     "volatility",
     "rsi",
-    "momentum_3",
-    "momentum_7",
-    "vol_spike",
-    "range",
-    "trend_strength",
+    "vol_ratio",
+    "range_pct",
 ]
 
 HORIZONS = [1, 5, 10, 30]
-SEQ = 90
+SEQ = SEQ_LEN
 MAX_HORIZON = max(HORIZONS)
-MODEL_DIR = "models"
 
 
 # ============================================================
@@ -153,143 +157,45 @@ def add_features(df):
         dtype=np.int64,
     )
 
-    close = df["Close"].astype(
-        np.float64,
-    )
+    close = df["Close"].astype(np.float64)
+    high = df["High"].astype(np.float64)
+    low = df["Low"].astype(np.float64)
+    volume = df["Volume"].astype(np.float64)
 
-    volume = df["Volume"].astype(
-        np.float64,
-    )
+    log_close = np.log(close.where(close > 0))
+    log_ret = log_close.diff()
 
-    # --------------------------------------------------------
-    # RETURNS
-    # --------------------------------------------------------
+    # Returns over several look-backs (momentum).
+    df["log_ret_1"] = log_ret
+    df["log_ret_5"] = log_close.diff(5)
+    df["log_ret_20"] = log_close.diff(20)
 
-    df["return"] = close.pct_change(
-        fill_method=None,
-    )
+    # Price relative to its moving averages (trend position).
+    ma10 = close.rolling(10, min_periods=10).mean()
+    ma50 = close.rolling(50, min_periods=50).mean()
+    df["close_vs_ma10"] = close / ma10 - 1.0
+    df["close_vs_ma50"] = close / ma50 - 1.0
+    df["ma10_vs_ma50"] = ma10 / ma50 - 1.0
 
-    # --------------------------------------------------------
-    # MOVING AVERAGES
-    # --------------------------------------------------------
+    # Daily volatility of log returns over the last 20 sessions.
+    df["volatility"] = log_ret.rolling(20, min_periods=20).std()
 
-    df["ma5"] = close.rolling(
-        window=5,
-        min_periods=5,
-    ).mean()
-
-    df["ma10"] = close.rolling(
-        window=10,
-        min_periods=10,
-    ).mean()
-
-    # --------------------------------------------------------
-    # VOLATILITY
-    # --------------------------------------------------------
-
-    df["volatility"] = df["return"].rolling(
-        window=10,
-        min_periods=10,
-    ).std()
-
-    # --------------------------------------------------------
-    # RSI
-    # --------------------------------------------------------
-
+    # RSI(14), centred on 0 and scaled to [-0.5, 0.5].
     delta = close.diff()
+    avg_gain = delta.clip(lower=0).rolling(14, min_periods=14).mean()
+    avg_loss = (-delta.clip(upper=0)).rolling(14, min_periods=14).mean()
+    total = avg_gain + avg_loss
+    df["rsi"] = (avg_gain / total.replace(0, np.nan)).fillna(0.5) - 0.5
+    df.loc[avg_gain.isna() | avg_loss.isna(), "rsi"] = np.nan
 
-    gain = delta.clip(
-        lower=0,
+    # Volume relative to its 20-day average (log scale).
+    vol_ma20 = volume.rolling(20, min_periods=20).mean()
+    df["vol_ratio"] = np.log(
+        (volume + 1.0) / (vol_ma20 + 1.0)
     )
 
-    loss = -delta.clip(
-        upper=0,
-    )
-
-    avg_gain = gain.rolling(
-        window=14,
-        min_periods=14,
-    ).mean()
-
-    avg_loss = loss.rolling(
-        window=14,
-        min_periods=14,
-    ).mean()
-
-    rs = avg_gain / avg_loss.replace(
-        0,
-        np.nan,
-    )
-
-    rsi = 100 - (
-        100 / (1 + rs)
-    )
-
-    # Explicitly handle one-sided price movement.
-    rsi = rsi.where(
-        avg_loss != 0,
-        100.0,
-    )
-
-    rsi = rsi.where(
-        avg_gain != 0,
-        0.0,
-    )
-
-    df["rsi"] = rsi
-
-    # --------------------------------------------------------
-    # MOMENTUM
-    # --------------------------------------------------------
-
-    df["momentum_3"] = (
-        close.pct_change(
-            periods=3,
-            fill_method=None,
-        )
-    )
-
-    df["momentum_7"] = (
-        close.pct_change(
-            periods=7,
-            fill_method=None,
-        )
-    )
-
-    # --------------------------------------------------------
-    # VOLUME
-    # --------------------------------------------------------
-
-    volume_ma5 = volume.rolling(
-        window=5,
-        min_periods=5,
-    ).mean()
-
-    df["vol_spike"] = (
-        volume
-        / volume_ma5.replace(
-            0,
-            np.nan,
-        )
-    )
-
-    # --------------------------------------------------------
-    # PRICE RANGE
-    # --------------------------------------------------------
-
-    df["range"] = (
-        df["High"]
-        - df["Low"]
-    )
-
-    # --------------------------------------------------------
-    # TREND STRENGTH
-    # --------------------------------------------------------
-
-    df["trend_strength"] = (
-        df["ma5"]
-        - df["ma10"]
-    )
+    # Intraday range as a fraction of price.
+    df["range_pct"] = (high - low) / close
 
     # --------------------------------------------------------
     # CLEAN FEATURE VALUES
@@ -313,7 +219,10 @@ def add_features(df):
 def add_targets(df):
     df = df.copy()
 
-    threshold = 0.003
+    # The "neutral" band scales with the stock's own recent volatility and
+    # with the square root of the horizon, so a 30-day move is judged
+    # against 30-day noise rather than a fixed 0.3%.
+    daily_vol = df["volatility"].astype(np.float64)
 
     for horizon in HORIZONS:
 
@@ -327,6 +236,8 @@ def add_targets(df):
         ) / df["Close"]
 
         df[f"ret_{horizon}"] = future_return
+
+        threshold = TREND_BAND_K * daily_vol * np.sqrt(horizon)
 
         df[f"trend_{horizon}"] = np.where(
             future_return > threshold,

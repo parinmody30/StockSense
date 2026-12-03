@@ -9,7 +9,12 @@ from torch.utils.data import Subset
 
 from ml.data_pipeline import build_datasets
 from ml.trainer import train_ensemble, save_ensemble, load_ensemble
-from ml.evaluator import evaluate
+
+from ml.calibration import (
+    fit_calibration,
+    ensemble_raw_returns,
+    dataset_returns,
+)
 from config import MODEL_DIR
 
 
@@ -469,306 +474,50 @@ def run_pipeline(
                 )
             )
 
-    # --------------------------------------------------
-    # MOVE MODELS TO CPU FOR EVALUATION/INFERENCE
-    # --------------------------------------------------
-
-    for model in models:
-
-        model.to(
-            torch.device("cpu"),
+        # Calibrate forecasts on the held-out validation period, which
+        # none of the ensemble members trained on.
+        calibration = fit_calibration(
+            company,
+            ensemble_raw_returns(models, ds_val.X, ds_val.S, scaler_y),
+            dataset_returns(ds_val, scaler_y),
+            dataset_returns(ds_train, scaler_y)[:, 0],
         )
 
-        model.eval()
-
-    # --------------------------------------------------
-    # EVALUATION
-    # --------------------------------------------------
-
-    report = None
-
-    if mode != "predict":
-
+        print("\nForecast calibration (validation period):")
+        for h, w in calibration["weights"].items():
+            corr = calibration["validation_correlation"][h]
+            print(
+                f"  {h:>2}-day: model weight {w:.2f} "
+                f"(correlation with actual {corr:+.3f})"
+            )
         print(
-            f"\nEvaluating {company}..."
+            f"  Long-run daily drift: "
+            f"{calibration['daily_drift'] * 100:+.3f}%"
         )
 
-        report = evaluate(
-            models,
-            ds_test,
-            scaler_y,
-            scaler_X,
-        )
-
-        if not report:
-
-            raise RuntimeError(
-                "Evaluation returned an empty report."
-            )
 
     # --------------------------------------------------
-    # LATEST PREDICTIONS
+    # HELD-OUT TEST EVALUATION (calibrated forecasts)
     # --------------------------------------------------
 
-    predictions_raw = []
-    trends_raw = []
+    from services.evaluation import evaluate_company, CACHE
 
-    latest_x = latest_x.to(
-        torch.device("cpu"),
+    CACHE.pop(company, None)
+    metrics = evaluate_company(company)
+
+    print(f"\nTest-period results for {company} (calibrated forecasts):")
+    print(
+        f"  {'horizon':>8} | {'accuracy':>8} | {'baseline':>8} | "
+        f"{'MAPE':>6} | {'naive':>6} | {'direction':>9} | {'in range':>8}"
     )
-
-    latest_s = latest_s.to(
-        torch.device("cpu"),
-    )
-
-    with torch.no_grad():
-
-        for model in models:
-
-            model.eval()
-
-            price_prediction, trend_prediction = model(
-                latest_x,
-                latest_s,
-            )
-
-            predictions_raw.append(
-                price_prediction,
-            )
-
-            trends_raw.append(
-                torch.softmax(
-                    trend_prediction,
-                    dim=-1,
-                ),
-            )
-
-    # Average ensemble predictions
-    prediction_scaled = torch.stack(
-        predictions_raw,
-        dim=0,
-    ).mean(
-        dim=0,
-    )
-
-    trend_probs = torch.stack(
-        trends_raw,
-        dim=0,
-    ).mean(
-        dim=0,
-    )
-
-    prediction_scaled = (
-        prediction_scaled
-        .detach()
-        .cpu()
-        .numpy()
-    )
-
-    predicted_returns = scaler_y.inverse_transform(
-        prediction_scaled,
-    )[0]
-
-    trend_probs = (
-        trend_probs[0]
-        .detach()
-        .cpu()
-        .numpy()
-    )
-
-    # --------------------------------------------------
-    # FORMAT PREDICTIONS
-    # --------------------------------------------------
-
-    cache_predictions = {}
-
-    trend_labels = [
-        "down",
-        "neutral",
-        "up",
-    ]
-
-    for i, horizon in enumerate(HORIZONS):
-
-        predicted_return = _safe_float(
-            predicted_returns[i],
-        )
-
-        predicted_price = (
-            latest_close
-            * (
-                1.0
-                + predicted_return
-            )
-        )
-
-        probabilities = trend_probs[i]
-
-        # Normalize probabilities defensively
-        probability_sum = probabilities.sum()
-
-        if probability_sum > 0:
-
-            probabilities = (
-                probabilities
-                / probability_sum
-            )
-
-        predicted_trend = trend_labels[
-            int(
-                np.argmax(
-                    probabilities,
-                )
-            )
-        ]
-
-        cache_predictions[
-            str(horizon)
-        ] = {
-            "horizon_days": horizon,
-
-            "predicted_return_pct": round(
-                predicted_return * 100,
-                3,
-            ),
-
-            "predicted_price": round(
-                _safe_float(
-                    predicted_price,
-                ),
-                2,
-            ),
-
-            "trend_key": predicted_trend,
-
-            "confidence": {
-                "down": round(
-                    _safe_float(
-                        probabilities[0] * 100,
-                    ),
-                    2,
-                ),
-
-                "neutral": round(
-                    _safe_float(
-                        probabilities[1] * 100,
-                    ),
-                    2,
-                ),
-
-                "up": round(
-                    _safe_float(
-                        probabilities[2] * 100,
-                    ),
-                    2,
-                ),
-            },
-        }
-
-    # --------------------------------------------------
-    # BUILD OUTPUT
-    # --------------------------------------------------
-
-    metrics = {}
-
-    if report is not None:
-
-        overall = report.get(
-            "overall",
-            {},
-        )
-
-        metrics = {
-            "trend_accuracy": overall.get(
-                "trend_accuracy",
-            ),
-
-            "price_mape": overall.get(
-                "price_mape",
-            ),
-
-            "price_mae": overall.get(
-                "price_mae",
-            ),
-
-            "return_mae": overall.get(
-                "return_mae",
-            ),
-
-            "per_horizon": report,
-        }
-
-    output = {
-        "company": company,
-
-        "latest_data_date": str(
-            latest_date,
-        ),
-
-        "latest_close": round(
-            _safe_float(
-                latest_close,
-            ),
-            2,
-        ),
-
-        "predictions": cache_predictions,
-
-        "metrics": metrics,
-    }
-
-    # --------------------------------------------------
-    # SAVE CACHE
-    # --------------------------------------------------
-
-    cache_dir = "cache"
-
-    os.makedirs(
-        cache_dir,
-        exist_ok=True,
-    )
-
-    cache_path = os.path.join(
-        cache_dir,
-        f"{company}.json",
-    )
-
-    _save_json_atomic(
-        cache_path,
-        output,
-    )
-
-    # --------------------------------------------------
-    # PRINT RESULTS
-    # --------------------------------------------------
-
-    if report is not None:
-
+    for h, m in metrics.items():
+        c, r = m["classification"], m["regression"]
         print(
-            "\nEvaluation:"
+            f"  {h:>8} | {c['accuracy'] * 100:7.1f}% | "
+            f"{c['baseline_accuracy'] * 100:7.1f}% | "
+            f"{r['mape_pct']:5.2f}% | {r['naive_mape_pct']:5.2f}% | "
+            f"{r['direction_accuracy'] * 100:8.1f}% | "
+            f"{r['range_coverage'] * 100:7.1f}%"
         )
 
-        print(
-            json.dumps(
-                report,
-                indent=2,
-                default=str,
-            )
-        )
-
-    print(
-        "\nLatest predictions:"
-    )
-
-    print(
-        json.dumps(
-            cache_predictions,
-            indent=2,
-        )
-    )
-
-    print(
-        f"\nCache saved: {cache_path}"
-    )
-
-    return output
+    return metrics

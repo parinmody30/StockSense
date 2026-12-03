@@ -17,7 +17,7 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 # ── Data ──────────────────────────────────────────────────────────────────
 DATA_PERIOD = "7y"
-SEQ_LEN = 90
+SEQ_LEN = 60
 
 TRAIN_SPLIT = 0.70
 VAL_SPLIT = 0.15
@@ -25,13 +25,23 @@ TEST_SPLIT = 0.15
 
 TREND_THRESHOLD = 0.003
 
+# Up/down/neutral labels: a move counts as "neutral" when it is smaller than
+# TREND_BAND_K x (daily volatility) x sqrt(horizon).
+TREND_BAND_K = 0.25
+
+# Forecast realism: predicted returns are capped at
+# MAX_SIGMA_MOVE x (daily volatility) x sqrt(horizon), and the displayed
+# expected range is +/- RANGE_SIGMA x (daily volatility) x sqrt(horizon).
+MAX_SIGMA_MOVE = 2.0
+RANGE_SIGMA = 1.0
+
 
 # ── Architecture ──────────────────────────────────────────────────────────
-LSTM_HIDDEN = 256
-LSTM_LAYERS = 4
-LSTM_DROPOUT = 0.35
+LSTM_HIDDEN = 64
+LSTM_LAYERS = 2
+LSTM_DROPOUT = 0.30
 
-ATTN_HEADS = 8
+ATTN_HEADS = 4
 
 SENTIMENT_DIM = 6
 MACRO_DIM = 8
@@ -42,14 +52,14 @@ TCN_CHANNELS = 128
 
 
 # ── Training ──────────────────────────────────────────────────────────────
-EPOCHS = 80
+EPOCHS = 60
 BATCH_SIZE = 64
 
 LEARNING_RATE = 3e-4
-WEIGHT_DECAY = 1e-4
+WEIGHT_DECAY = 1e-3
 
 GRAD_CLIP = 1.0
-PATIENCE = 20
+PATIENCE = 10
 
 LABEL_SMOOTHING = 0.1
 

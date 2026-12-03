@@ -10,6 +10,7 @@ import pandas as pd
 
 app = Flask(__name__)
 CORS(app)
+app.json.sort_keys = False  # keep forecast horizons in 1, 5, 10, 30 order
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)

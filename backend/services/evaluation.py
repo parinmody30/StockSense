@@ -1,8 +1,7 @@
-
 import os
+
 import joblib
 import numpy as np
-import torch
 
 from sklearn.metrics import (
     accuracy_score,
@@ -10,48 +9,60 @@ from sklearn.metrics import (
     confusion_matrix,
 )
 
-from ml.data_pipeline import (
-    fetch_data,
-    add_features,
-    add_targets,
-    build_datasets,
-    FEATURES,
-    HORIZONS,
-    SEQ,
-    MAX_HORIZON,
-)
+from ml.data_pipeline import build_datasets, FEATURES, HORIZONS
 from ml.trainer import load_ensemble
+from ml.calibration import (
+    calibrate,
+    load_calibration,
+    ensemble_raw_returns,
+    dataset_returns,
+)
 from config import MODEL_DIR
 
 
-DEVICE = torch.device("cpu")
 CACHE = {}
+VOL_INDEX = FEATURES.index("volatility")
+
+
+def _mape(pred_returns, actual_returns):
+    """Price MAPE expressed through returns: |(1+p) - (1+a)| / (1+a)."""
+    actual_price = 1.0 + actual_returns
+    valid = np.isfinite(pred_returns) & np.isfinite(actual_price) & (actual_price > 0)
+    if not np.any(valid):
+        return None
+    return float(
+        np.mean(np.abs(pred_returns[valid] - actual_returns[valid]) / actual_price[valid]) * 100.0
+    )
 
 
 def evaluate_company(company):
+    """
+    Score the calibrated forecasts on the held-out test period (the most
+    recent 15% of history, never used for training or calibration), next
+    to simple baselines so the numbers can be judged:
+
+    - naive_mape_pct: error of always predicting "no change".
+    - baseline_accuracy: accuracy of always predicting the most common
+      up/neutral/down class from the training period.
+    """
     company = company.upper().strip()
 
-    # Return cached results for this process.
     if company in CACHE:
         return CACHE[company]
 
-    scaler_X_path = os.path.join(
-        MODEL_DIR, f"{company}_scaler_X.pkl"
-    )
-    scaler_y_path = os.path.join(
-        MODEL_DIR, f"{company}_scaler.pkl"
-    )
+    scaler_X_path = os.path.join(MODEL_DIR, f"{company}_scaler_X.pkl")
+    scaler_y_path = os.path.join(MODEL_DIR, f"{company}_scaler.pkl")
 
     if not os.path.exists(scaler_X_path) or not os.path.exists(scaler_y_path):
         raise RuntimeError(
-            f"{company}: trained scaler files are missing."
+            f"{company}: no trained model. Run: python train.py {company}"
         )
 
     scaler_X = joblib.load(scaler_X_path)
     scaler_y = joblib.load(scaler_y_path)
+    calibration = load_calibration(company)
 
-    # Build the same chronological datasets as training.
-    datasets = build_datasets(
+    ds_train, _, ds_test, _, _ = build_datasets(
         company,
         sentiment_series=None,
         scaler_X=scaler_X,
@@ -59,159 +70,63 @@ def evaluate_company(company):
         return_latest=False,
     )
 
-    ds_train, ds_val, ds_test, _, _ = datasets
-
-    # Recreate target-aligned rows to recover actual prices.
-    raw = fetch_data(company)
-    featured = add_features(raw)
-    target_df = add_targets(featured)
-
-    n_rows = len(target_df)
-
-    train_end = int(n_rows * 0.70)
-    val_end = int(n_rows * 0.85)
-
-    test_indices = np.arange(
-        val_end + MAX_HORIZON,
-        n_rows,
-    )
-
-    if len(test_indices) != len(ds_test):
-        raise RuntimeError(
-            f"{company}: test dataset alignment mismatch."
-        )
-
-    # Recover test sample base closes and actual future prices.
-    base_close = target_df["Close"].values[test_indices]
-    actual_returns = np.stack(
-        [
-            target_df[f"ret_{h}"].values[test_indices]
-            for h in HORIZONS
-        ],
-        axis=1,
-    )
-
-    actual_prices = (
-        base_close[:, None] * (1.0 + actual_returns)
-    )
-
-    # Load ensemble models.
-    input_size = len(FEATURES)
-    models, _, _ = load_ensemble(company, input_size)
-
+    models, _, _ = load_ensemble(company, len(FEATURES))
     if not models:
         raise RuntimeError(f"{company}: ensemble is empty.")
 
-    X_test = ds_test.X.to(DEVICE)
-    S_test = ds_test.S.to(DEVICE)
-    y_trend = ds_test.y_trend.cpu().numpy()
+    raw = ensemble_raw_returns(models, ds_test.X, ds_test.S, scaler_y)
+    actual = dataset_returns(ds_test, scaler_y)
 
-    fold_returns = []
-    fold_probs = []
+    # Volatility known on each forecast day (last step of each input window).
+    last_step = ds_test.X[:, -1, :].cpu().numpy()
+    vols = scaler_X.inverse_transform(last_step)[:, VOL_INDEX]
 
-    with torch.no_grad():
-        for model in models:
-            model = model.to(DEVICE)
-            model.eval()
+    n = len(raw)
+    pred = np.zeros_like(raw)
+    low = np.zeros_like(raw)
+    high = np.zeros_like(raw)
+    pred_class = np.zeros(raw.shape, dtype=int)
 
-            pred_scaled, trend_logits = model(
-                X_test,
-                S_test,
-            )
+    for j in range(n):
+        for i, c in enumerate(calibrate(raw[j], vols[j], calibration)):
+            pred[j, i] = c["return"]
+            low[j, i] = c["low"]
+            high[j, i] = c["high"]
+            pred_class[j, i] = int(np.argmax(c["probs"]))
 
-            fold_returns.append(
-                pred_scaled.cpu().numpy()
-            )
-
-            fold_probs.append(
-                torch.softmax(
-                    trend_logits,
-                    dim=-1,
-            ).cpu().numpy()
-            )
-
-    # Average ensemble predictions.
-    scaled_predictions = np.mean(
-        fold_returns,
-        axis=0,
-    )
-
-    probabilities = np.mean(
-        fold_probs,
-        axis=0,
-    )
-
-    # Undo target scaling.
-    predicted_returns = scaler_y.inverse_transform(
-        scaled_predictions
-    )
-
-    predicted_prices = (
-        base_close[:, None]
-        * (1.0 + predicted_returns)
-    )
-
-    predicted_classes = np.argmax(
-        probabilities,
-        axis=-1,
-    )
+    y_test = ds_test.y_trend.cpu().numpy()
+    y_train = ds_train.y_trend.cpu().numpy()
 
     results = {}
 
     for i, horizon in enumerate(HORIZONS):
-        actual_class = y_trend[:, i]
-        predicted_class = predicted_classes[:, i]
+        actual_class = y_test[:, i]
+        majority = int(np.bincount(y_train[:, i], minlength=3).argmax())
 
-        accuracy = accuracy_score(
-            actual_class,
-            predicted_class,
-        )
+        moved = actual[:, i] != 0
+        direction_hits = np.sign(pred[moved, i]) == np.sign(actual[moved, i])
 
-        weighted_f1 = f1_score(
-            actual_class,
-            predicted_class,
-            average="weighted",
-            zero_division=0,
-        )
-
-        actual_price = actual_prices[:, i]
-        forecast_price = predicted_prices[:, i]
-
-        valid = (
-            np.isfinite(actual_price)
-            & np.isfinite(forecast_price)
-            & (actual_price != 0)
-        )
-
-        mape = (
-            np.mean(
-                np.abs(
-                    (actual_price[valid] - forecast_price[valid])
-                    / actual_price[valid]
-                )
-            ) * 100.0
-            if np.any(valid)
-            else None
-        )
-
-        matrix = confusion_matrix(
-            actual_class,
-            predicted_class,
-            labels=[0, 1, 2],
-        ).tolist()
+        inside = (actual[:, i] >= low[:, i]) & (actual[:, i] <= high[:, i])
 
         results[f"{horizon}d"] = {
             "classification": {
-                "accuracy": float(accuracy),
-                "f1_weighted": float(weighted_f1),
-                "sample_count": int(len(actual_class)),
-                "confusion_matrix": matrix,
+                "accuracy": float(accuracy_score(actual_class, pred_class[:, i])),
+                "baseline_accuracy": float(np.mean(actual_class == majority)),
+                "f1_weighted": float(
+                    f1_score(actual_class, pred_class[:, i], average="weighted", zero_division=0)
+                ),
+                "sample_count": int(n),
+                "confusion_matrix": confusion_matrix(
+                    actual_class, pred_class[:, i], labels=[0, 1, 2]
+                ).tolist(),
                 "labels": ["DOWN", "NEUTRAL", "UP"],
             },
             "regression": {
-                "mape_pct": (
-                    float(mape) if mape is not None else None
-                ),
+                "mape_pct": _mape(pred[:, i], actual[:, i]),
+                "naive_mape_pct": _mape(np.zeros(n), actual[:, i]),
+                "direction_accuracy": float(np.mean(direction_hits)) if direction_hits.size else None,
+                "range_coverage": float(np.mean(inside)),
+                "model_weight": float(calibration["weights"].get(str(horizon), 0.0)),
             },
         }
 

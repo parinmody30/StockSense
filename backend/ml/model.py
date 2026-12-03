@@ -64,21 +64,23 @@ class HybridStockModel(nn.Module):
             nn.GELU(),
         )
 
-        # Fusion: 512 + 64 + 32 = 608
+        # Fusion: BiLSTM context + sentiment + macro features
+        FUSION_DIM = 128
         self.fusion = nn.Sequential(
-            nn.Linear(608, 256),
+            nn.Linear(EMBED_DIM + 64 + 32, FUSION_DIM),
             nn.GELU(),
+            nn.Dropout(0.2),
         )
 
         # Four independent price outputs
         self.price_heads = nn.ModuleList([
-            nn.Linear(256, 1)
+            nn.Linear(FUSION_DIM, 1)
             for _ in HORIZONS
         ])
 
         # Four independent trend outputs
         self.trend_heads = nn.ModuleList([
-            nn.Linear(256, N_CLASSES)
+            nn.Linear(FUSION_DIM, N_CLASSES)
             for _ in HORIZONS
         ])
 

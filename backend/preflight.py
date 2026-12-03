@@ -2,7 +2,7 @@ import torch
 from ml.model import HybridStockModel
 
 print("=" * 50)
-print("NIFTYORACLE PREFLIGHT")
+print("STOCKSENSE PREFLIGHT")
 print("=" * 50)
 
 model = HybridStockModel(10)
